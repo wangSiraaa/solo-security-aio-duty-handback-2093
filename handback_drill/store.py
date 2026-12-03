@@ -119,6 +119,146 @@ CREATE TABLE IF NOT EXISTS image_snapshots (
     payload TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ------------------------------------------------------------------
+-- Reading room / cold-storage domain (sealed-index method)
+-- ------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS readers (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    library TEXT,
+    identity_verified INTEGER NOT NULL DEFAULT 1,
+    created_tick INTEGER NOT NULL DEFAULT 0
+);
+
+-- A cold record is the original item sealed in cold storage.  It is bound to
+-- the cabinet receipts of one completed handover, but lives outside the
+-- station business-image tables, so an image rewind cannot rewrite it.
+CREATE TABLE IF NOT EXISTS cold_records (
+    id TEXT PRIMARY KEY,                 -- 原件号 / file number
+    archive_code TEXT NOT NULL,
+    title TEXT NOT NULL,
+    voucher_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    required_cabinets TEXT NOT NULL,     -- JSON list
+    actual_acceptance TEXT NOT NULL,     -- JSON {cabinet: real acceptance tick}
+    permissions TEXT NOT NULL,           -- JSON {reader_id: [directories]}
+    directories TEXT NOT NULL,           -- JSON list of physical directories
+    cold_accessible INTEGER NOT NULL DEFAULT 1,
+    allow_beats INTEGER NOT NULL,
+    cold_tick INTEGER NOT NULL,
+    created_tick INTEGER NOT NULL
+);
+
+-- Immutable, sealed, clock-versioned index captured at handover.  Later
+-- errata never mutates an existing version; a genuinely new re-open request
+-- chases the sealed index out of the old archive and signs a NEW version.
+CREATE TABLE IF NOT EXISTS sealed_indexes (
+    id TEXT PRIMARY KEY,
+    cold_record_id TEXT NOT NULL,
+    voucher_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    clock_version TEXT NOT NULL,
+    acceptance_snapshot TEXT NOT NULL,   -- JSON {cabinet: tick}
+    errata_applied TEXT NOT NULL,        -- JSON list of erratum ids
+    completion_tick INTEGER NOT NULL,
+    cold_tick INTEGER NOT NULL,
+    allow_beats INTEGER NOT NULL,
+    reading_deadline INTEGER NOT NULL,
+    supersedes TEXT,
+    sealed_tick INTEGER NOT NULL,
+    UNIQUE(cold_record_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS errata (
+    id TEXT PRIMARY KEY,
+    cold_record_id TEXT NOT NULL,
+    voucher_id TEXT NOT NULL,
+    cabinet TEXT NOT NULL,
+    corrected_tick INTEGER NOT NULL,
+    reason TEXT,
+    published_tick INTEGER NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1,
+    supersedes TEXT,
+    clock_version TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS reading_orders (
+    id TEXT PRIMARY KEY,
+    reader_id TEXT NOT NULL,
+    cold_record_id TEXT NOT NULL,
+    real_order_id TEXT,
+    requested_scope TEXT NOT NULL,       -- JSON list of directories
+    created_tick INTEGER NOT NULL,
+    status TEXT NOT NULL,                -- open / refused / slip_signed / partially_served / served / revoked / waiting
+    sealed_index_id TEXT,
+    short_slip_id TEXT,
+    adjudication TEXT,
+    note TEXT
+);
+
+-- A short reading slip keeps the promise sealed at the tick it was signed.
+-- Its [valid_from, valid_through] window is frozen and never widened.
+CREATE TABLE IF NOT EXISTS short_slips (
+    id TEXT PRIMARY KEY,
+    reading_order_id TEXT NOT NULL,
+    reader_id TEXT NOT NULL,
+    cold_record_id TEXT NOT NULL,
+    sealed_index_id TEXT NOT NULL,
+    scope TEXT NOT NULL,                 -- JSON list of directories
+    signed_tick INTEGER NOT NULL,
+    valid_from_tick INTEGER NOT NULL,
+    valid_through_tick INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active' -- active / used / expired / revoked
+);
+
+-- Each physical cold-storage trip can only return one directory.  A reading
+-- receipt records what a reader actually read, and when.
+CREATE TABLE IF NOT EXISTS reading_receipts (
+    id TEXT PRIMARY KEY,
+    reading_order_id TEXT NOT NULL,
+    short_slip_id TEXT NOT NULL,
+    reader_id TEXT NOT NULL,
+    cold_record_id TEXT NOT NULL,
+    sealed_index_id TEXT NOT NULL,
+    directory TEXT NOT NULL,
+    requested_scope TEXT NOT NULL,
+    fetched_tick INTEGER NOT NULL,
+    read_tick INTEGER NOT NULL,
+    served_offline INTEGER NOT NULL DEFAULT 0,
+    UNIQUE(short_slip_id, directory)
+);
+
+CREATE TABLE IF NOT EXISTS adjudications (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    reading_order_id TEXT,
+    cold_record_id TEXT NOT NULL,
+    sealed_index_id TEXT,
+    tick INTEGER NOT NULL,
+    effective_acceptance TEXT NOT NULL,  -- JSON {cabinet: tick}
+    completion_tick INTEGER NOT NULL,
+    cold_tick INTEGER NOT NULL,
+    reading_deadline INTEGER NOT NULL,
+    in_cold INTEGER NOT NULL,
+    within_allowed_beats INTEGER NOT NULL,
+    cold_accessible INTEGER NOT NULL,
+    viewable INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    clock_version TEXT NOT NULL,
+    reading_order_status TEXT
+);
+
+-- An explicit revocation of one reader's access to one cold record.  It
+-- outranks an active short slip: even while the record stays in cold storage
+-- and openable for others, this reader must not be served.
+CREATE TABLE IF NOT EXISTS revocations (
+    reader_id TEXT NOT NULL,
+    cold_record_id TEXT NOT NULL,
+    tick INTEGER NOT NULL,
+    reason TEXT,
+    PRIMARY KEY(reader_id, cold_record_id)
+);
 """
 
 

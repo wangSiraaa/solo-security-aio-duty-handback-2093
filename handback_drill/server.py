@@ -14,13 +14,16 @@ from urllib.parse import parse_qs, urlparse
 from .engine import Engine
 from .errors import DrillError
 from .planner import apply_selected_boundary, build_plan
-from .scenario import run_branch, run_empty_walkthrough, run_old_plan
+from .reading import ReadingRoom
+from .scenario import run_branch, run_empty_walkthrough, run_old_plan, run_reading
 from .store import Store
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
 
 def create_handler(engine: Engine):
+    room = ReadingRoom(engine)
+
     class DrillHandler(BaseHTTPRequestHandler):
         server_version = "HandbackDrill/1.0"
 
@@ -100,6 +103,16 @@ def create_handler(engine: Engine):
                     self._send_json({"ok": True, "orders": engine.list_orders()})
                 elif path == "/api/todos":
                     self._send_json({"ok": True, "todos": engine.todos(open_only=False)})
+                elif path == "/api/reading/audit":
+                    self._send_json({"ok": True, **room.reading_audit()})
+                elif path == "/api/reading/record":
+                    code = query.get("record_id", [""])[0]
+                    self._send_json({
+                        "ok": True,
+                        "cold_record": room.cold_record(code),
+                        "sealed_indexes": room.list_sealed_indexes(code),
+                        "effective_schedule": room.effective_schedule(code),
+                    })
                 elif path == "/api/replay":
                     case = query.get("case", ["reconnect"])[0]
                     self._send_json(self._replay(case, query.get("late_ack", ["0"])[0] in ("1", "true", "yes")))
@@ -181,6 +194,71 @@ def create_handler(engine: Engine):
                 route = body.get("route", "new")
                 return engine.set_route(code, online, route), 200
 
+            # ---- reading room / cold storage ----
+            if path == "/api/reading/reader":
+                return room.add_reader(
+                    body["reader_id"], body.get("name", body["reader_id"]),
+                    library=body.get("library"), at=body.get("at"),
+                ), 201
+            if path == "/api/reading/seal":
+                return room.seal_record(
+                    record_id=body["record_id"], title=body.get("title", body["record_id"]),
+                    order_id=body["order_id"], actual_acceptance=body.get("actual_acceptance"),
+                    allow_beats=int(body["allow_beats"]), clock_version=body.get("clock_version", "clock-v1"),
+                    permissions=body.get("permissions", {}),
+                    directories=body.get("directories", ["D1"]),
+                    cold_accessible=body.get("cold_accessible", True), at=body.get("at"),
+                ), 201
+            if path == "/api/reading/errata":
+                return room.publish_errata(
+                    errata_id=body["errata_id"], cold_record_id=body["cold_record_id"],
+                    cabinet=body["cabinet"], corrected_tick=int(body["corrected_tick"]),
+                    clock_version=body.get("clock_version", "clock-v2"),
+                    reason=body.get("reason", ""), supersedes=body.get("supersedes"),
+                    at=body.get("at"),
+                ), 201
+            if path == "/api/reading/adjudicate":
+                return room.adjudicate(
+                    body["cold_record_id"], at=body.get("at"),
+                    reading_order_id=body.get("reading_order_id"),
+                    sealed_index_id=body.get("sealed_index_id"),
+                ), 200
+            if path == "/api/reading/order":
+                return room.create_reading_order(
+                    reader_id=body["reader_id"], cold_record_id=body["cold_record_id"],
+                    scope=body.get("scope", []), real_order_id=body.get("real_order_id"),
+                    order_id=body.get("order_id"), at=body.get("at"),
+                ), 201
+            if path == "/api/reading/order/sign":
+                return room.sign_short_slip(
+                    body["reading_order_id"], at=body.get("at"),
+                    sealed_index_id=body.get("sealed_index_id"),
+                ), 200
+            if path == "/api/reading/reopen":
+                return room.reopen(
+                    body["reading_order_id"], at=body.get("at"),
+                    timeliness_online=body.get("timeliness_online", True),
+                ), 200
+            if path == "/api/reading/serve":
+                return room.serve_directory(
+                    body["short_slip_id"], body["directory"], at=body.get("at"),
+                    offline=bool(body.get("offline", False)),
+                ), 200
+            if path == "/api/reading/serve-batch":
+                return room.serve_batch(
+                    body.get("requests", []), at=body.get("at"),
+                    trips=int(body.get("trips", 1)), offline=bool(body.get("offline", False)),
+                ), 200
+            if path == "/api/reading/revoke":
+                return room.revoke(
+                    body["reader_id"], body["cold_record_id"],
+                    reason=body.get("reason", ""), at=body.get("at"),
+                ), 200
+            if path == "/api/reading/cold-access":
+                return room.set_cold_accessible(
+                    body["cold_record_id"], bool(body.get("accessible", True)), at=body.get("at"),
+                ), 200
+
             raise DrillError("not_found", f"没有这个 POST 路径: {path}", 404)
 
         def _replay(self, case: str, late_ack: bool):
@@ -195,8 +273,13 @@ def create_handler(engine: Engine):
                     return run_old_plan(path)
                 finally:
                     self._cleanup_temp_db(path)
+            if case == "reading":
+                try:
+                    return run_reading(path)
+                finally:
+                    self._cleanup_temp_db(path)
             if case not in ("reconnect", "offline"):
-                raise DrillError("bad_replay_case", "case 必须是 reconnect、offline、empty 或 old-plan", 400)
+                raise DrillError("bad_replay_case", "case 必须是 reconnect、offline、empty、old-plan 或 reading", 400)
             try:
                 return run_branch(case, path, late_ack=late_ack)
             finally:

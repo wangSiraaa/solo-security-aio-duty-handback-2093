@@ -101,10 +101,22 @@ class Engine:
                 "cabinets",
                 "events",
                 "image_snapshots",
+                "reading_receipts",
+                "short_slips",
+                "reading_orders",
+                "adjudications",
+                "errata",
+                "sealed_indexes",
+                "cold_records",
+                "readers",
+                "revocations",
                 "meta",
             ]:
                 self.store.execute(f"DELETE FROM {table}")
-            self.store.execute("DELETE FROM sqlite_sequence WHERE name IN ('todos','events')")
+            self.store.execute(
+                "DELETE FROM sqlite_sequence WHERE name IN "
+                "('todos','events','adjudications')"
+            )
 
             self.store.meta_set("tick", 0)
             self.store.meta_set("archive_code", "ARCH-DRILL-01")

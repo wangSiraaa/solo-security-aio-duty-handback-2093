@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .engine import Engine
-from .scenario import run_branch, run_empty_walkthrough, run_old_plan
+from .scenario import run_branch, run_empty_walkthrough, run_old_plan, run_reading
 from .server import create_handler, serve
 from .store import Store
 
@@ -35,6 +35,8 @@ def render_replay(result: dict[str, Any]) -> None:
     if "case" in result:
         suffix = "（迟到回执反事实）" if result.get("late_ack") else ("（严格执行班初窗口）" if result["case"] in titles else "")
         print(f"\n=== {titles.get(result['case'], '旧站先办双柜再整体接回')}{suffix} ===")
+    elif result.get("scenario") == "reading":
+        print("\n=== 冷档回开：封存索引法，勘误后的迟到查阅 ===")
     else:
         print("\n=== 两个空柜：持久停用、成功单、半张回条与重启复查 ===")
 
@@ -42,6 +44,9 @@ def render_replay(result: dict[str, Any]) -> None:
         print(f"\n-- 第{frame['tick']}拍 | {frame['label']} --")
         for note in frame.get("notes", []):
             print(f"   · {note}")
+        # Reading-room frames carry no per-cabinet authority grid.
+        if not frame.get("authority"):
+            continue
         print("  柜格当前签发资格:")
         for code, auth in frame["authority"].items():
             print(
@@ -117,6 +122,8 @@ def cmd_replay(args: argparse.Namespace) -> int:
         result = run_empty_walkthrough(db_path)
     elif args.case == "old-plan":
         result = run_old_plan(db_path)
+    elif args.case == "reading":
+        result = run_reading(db_path)
     else:
         result = run_branch(args.case, db_path, late_ack=args.late_ack)
     if args.json:
@@ -270,7 +277,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.set_defaults(func=lambda a: serve(a.db, a.host, a.port))
 
     p_replay = sub.add_parser("replay", help="运行内置剧本")
-    p_replay.add_argument("case", choices=["reconnect", "offline", "empty", "old-plan"])
+    p_replay.add_argument("case", choices=["reconnect", "offline", "empty", "old-plan", "reading"])
     p_replay.add_argument("--db", help="持久 SQLite 路径；默认临时库")
     p_replay.add_argument("--json", action="store_true", help="输出完整 JSON")
     p_replay.add_argument("--keep-db", action="store_true")
